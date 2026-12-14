@@ -1667,10 +1667,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                      bassValue, lowMidValue, midValue, highMidValue, trebleValue, eqStatus);
 
         // Slider value display helper
+        // Note: rotation=270 inverts the slider, so we use 12 - progress
         SeekBar.OnSeekBarChangeListener sliderListener = new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                int db = progress - 12; // Convert 0-24 to -12 to +12
+                int db = 12 - progress; // Inverted for rotation=270: top=+12, bottom=-12
                 String dbStr = (db >= 0 ? "+" : "") + db;
 
                 if (seekBar == bassSlider) bassValue.setText(dbStr);
@@ -1693,7 +1694,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 else if (seekBar == highMidSlider) band = "high_mid";
                 else if (seekBar == trebleSlider) band = "treble";
 
-                int db = seekBar.getProgress() - 12;
+                int db = 12 - seekBar.getProgress(); // Inverted for rotation=270
                 sendEqBand(band, db, eqStatus);
             }
         };
@@ -1770,12 +1771,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                             // Set toggle
                             toggle.setChecked(eq.optBoolean("enabled", true));
 
-                            // Set sliders (convert -12..+12 to 0..24)
-                            bass.setProgress(eq.optInt("bass", 0) + 12);
-                            lowMid.setProgress(eq.optInt("low_mid", 0) + 12);
-                            mid.setProgress(eq.optInt("mid", 0) + 12);
-                            highMid.setProgress(eq.optInt("high_mid", 0) + 12);
-                            treble.setProgress(eq.optInt("treble", 0) + 12);
+                            // Set sliders (inverted for rotation=270: +12dB=0, -12dB=24)
+                            bass.setProgress(12 - eq.optInt("bass", 0));
+                            lowMid.setProgress(12 - eq.optInt("low_mid", 0));
+                            mid.setProgress(12 - eq.optInt("mid", 0));
+                            highMid.setProgress(12 - eq.optInt("high_mid", 0));
+                            treble.setProgress(12 - eq.optInt("treble", 0));
 
                             // Update value labels
                             updateSliderLabel(bassVal, eq.optInt("bass", 0));
@@ -1888,12 +1889,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
                     runOnUiThread(() -> {
                         try {
-                            // Update sliders
-                            bass.setProgress(eq.optInt("bass", 0) + 12);
-                            lowMid.setProgress(eq.optInt("low_mid", 0) + 12);
-                            mid.setProgress(eq.optInt("mid", 0) + 12);
-                            highMid.setProgress(eq.optInt("high_mid", 0) + 12);
-                            treble.setProgress(eq.optInt("treble", 0) + 12);
+                            // Update sliders (inverted for rotation=270)
+                            bass.setProgress(12 - eq.optInt("bass", 0));
+                            lowMid.setProgress(12 - eq.optInt("low_mid", 0));
+                            mid.setProgress(12 - eq.optInt("mid", 0));
+                            highMid.setProgress(12 - eq.optInt("high_mid", 0));
+                            treble.setProgress(12 - eq.optInt("treble", 0));
 
                             // Update labels
                             updateSliderLabel(bassVal, eq.optInt("bass", 0));
