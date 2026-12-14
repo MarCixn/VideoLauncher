@@ -391,6 +391,17 @@
             android:padding="8dp"
             android:contentDescription="Screen Stream" />
 
+        <!-- Equalizer button -->
+        <ImageView
+            android:id="@+id/eqButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="32dp"
+            android:src="@drawable/ic_eq"
+            android:background="?android:selectableItemBackgroundBorderless"
+            android:padding="8dp"
+            android:contentDescription="Equalizer" />
+
     </LinearLayout>
 
     <!-- Swipe hint -->

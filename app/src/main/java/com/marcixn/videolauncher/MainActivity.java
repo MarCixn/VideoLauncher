@@ -15,14 +15,19 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.provider.Settings;
 import android.view.GestureDetector;
+import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.ArrayAdapter;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.BufferedReader;
@@ -51,13 +56,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private SurfaceView surfaceView;
     private SurfaceHolder surfaceHolder;
     private MediaPlayer mediaPlayer;
-    private ImageView bluetoothButton, settingsButton, argbButton, screenButton;
+    private ImageView bluetoothButton, settingsButton, argbButton, screenButton, eqButton;
     private TextView clockText, swipeHint, folderIndicator, statsText;
+
+    // Equalizer
+    private static final int EQ_CONTROL_PORT = 5559;
+    private String pcEqIp = null;
+    private JSONObject lastEqState = null;
 
     // Screen streaming
     private boolean isStreaming = false;
     private String pcStreamIp = null;
-    private int selectedMonitor = 3; // Default to virtual monitor
+    private int selectedMonitor = -1; // Default to auto-VDD
     private static final int STREAM_CONTROL_PORT = 5558;
     private static final int STREAM_VIDEO_PORT = 8080;
     private LinearLayout bottomBar;
@@ -96,14 +106,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private long lastCpuTotal = 0;
     private long lastCpuIdle = 0;
 
-    // PC Stats receiver
-    private DatagramSocket pcStatsSocket;
-    private Thread pcStatsThread;
-    private volatile boolean pcStatsRunning = false;
-    private String lastPcStats = "";
-    private JSONObject lastPcStatsJson = null;
-    private long lastPcStatsTime = 0;
-    private boolean pcConnected = false;
+    // PC Stats receiver - static to share across instances
+    private static DatagramSocket pcStatsSocket;
+    private static Thread pcStatsThread;
+    private static volatile boolean pcStatsRunning = false;
+    private static String lastPcStats = "";
+    private static JSONObject lastPcStatsJson = null;
+    private static long lastPcStatsTime = 0;
+    private static boolean pcConnected = false;
+    private static MainActivity activeInstance = null;
 
     // Stats display mode
     private boolean statsUseBars = false;
@@ -220,6 +231,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         settingsButton = findViewById(R.id.settingsButton);
         argbButton = findViewById(R.id.argbButton);
         screenButton = findViewById(R.id.screenButton);
+        eqButton = findViewById(R.id.eqButton);
         clockText = findViewById(R.id.clockText);
         swipeHint = findViewById(R.id.swipeHint);
         bottomBar = findViewById(R.id.bottomBar);
@@ -492,6 +504,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 return true;
             });
         }
+
+        if (eqButton != null) {
+            eqButton.setOnClickListener(v -> showEqualizerDialog());
+        }
     }
 
     private void showMonitorSelectionDialog() {
@@ -523,15 +539,27 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     org.json.JSONArray monitors = json.getJSONArray("monitors");
                     int currentMon = json.optInt("current", 1);
 
-                    String[] items = new String[monitors.length()];
+                    // First option: Add new monitor (VDD) - default
+                    String[] items = new String[monitors.length() + 1];
+                    int[] monitorIndices = new int[monitors.length() + 1];
+
+                    items[0] = "➕ Dodaj nowy monitor (VDD)";
+                    monitorIndices[0] = -1; // Auto-VDD
+
+                    if (selectedMonitor == -1) {
+                        items[0] += " ✓";
+                    }
+
                     for (int i = 0; i < monitors.length(); i++) {
                         JSONObject mon = monitors.getJSONObject(i);
                         int idx = mon.getInt("index");
                         int w = mon.getInt("width");
                         int h = mon.getInt("height");
-                        items[i] = "Monitor " + idx + " (" + w + "x" + h + ")";
-                        if (idx == currentMon) {
-                            items[i] += " ✓";
+                        items[i + 1] = "Monitor " + idx + " (" + w + "x" + h + ")";
+                        monitorIndices[i + 1] = idx;
+
+                        if (idx == selectedMonitor) {
+                            items[i + 1] += " ✓";
                         }
                     }
 
@@ -539,8 +567,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                         new AlertDialog.Builder(this)
                             .setTitle("Wybierz monitor")
                             .setItems(items, (dialog, which) -> {
-                                int selectedMonitor = which + 1;
-                                setRemoteMonitor(selectedMonitor);
+                                int actualMonitorIndex = monitorIndices[which];
+                                if (actualMonitorIndex == -1) {
+                                    // Add new monitor (VDD) - use auto detection
+                                    selectedMonitor = -1;
+                                    Toast.makeText(this, "VDD będzie włączony automatycznie", Toast.LENGTH_SHORT).show();
+                                } else {
+                                    // Existing monitor - use actual monitor index
+                                    setRemoteMonitor(actualMonitorIndex);
+                                }
                             })
                             .show();
                     });
@@ -604,19 +639,44 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         new Thread(() -> {
             try {
                 DatagramSocket socket = new DatagramSocket();
-                String command = "{\"action\":\"start_stream\",\"target\":\"" + getLocalIp() + "\"}";
+                socket.setSoTimeout(3000);
+
+                // Build command - if selectedMonitor is -1, don't specify (auto-VDD)
+                String command;
+                if (selectedMonitor <= 0) {
+                    // Auto-VDD mode
+                    command = "{\"action\":\"start_stream\",\"target\":\"" + getLocalIp() + "\"}";
+                } else {
+                    // Specific monitor selected
+                    command = "{\"action\":\"start_stream\",\"target\":\"" + getLocalIp() + "\",\"monitor\":" + selectedMonitor + "}";
+                }
+
                 byte[] data = command.getBytes();
                 InetAddress address = InetAddress.getByName(pcStreamIp);
                 DatagramPacket packet = new DatagramPacket(data, data.length, address, STREAM_CONTROL_PORT);
                 socket.send(packet);
+
+                // Wait for response to get actual monitor used
+                byte[] buffer = new byte[1024];
+                DatagramPacket receivePacket = new DatagramPacket(buffer, buffer.length);
+                try {
+                    socket.receive(receivePacket);
+                    String response = new String(receivePacket.getData(), 0, receivePacket.getLength());
+                    JSONObject json = new JSONObject(response);
+                    if (json.has("monitor")) {
+                        selectedMonitor = json.getInt("monitor");
+                    }
+                } catch (Exception ignored) {}
+
                 socket.close();
 
                 runOnUiThread(() -> {
                     isStreaming = true;
                     updateScreenButtonState();
-                    Toast.makeText(this, "Uruchamianie streamu...", Toast.LENGTH_SHORT).show();
+                    String msg = selectedMonitor > 0 ? "Stream z monitora " + selectedMonitor : "Stream VDD";
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
 
-                    // Wait a moment for PC to start streaming, then open VLC
+                    // Wait a moment for PC to start streaming, then open viewer
                     handler.postDelayed(() -> openStreamInVlc(), 1500);
                 });
             } catch (Exception e) {
@@ -765,6 +825,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
         if (screenButton != null && !isStreaming) {
             screenButton.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN);
+        }
+
+        if (eqButton != null) {
+            eqButton.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN);
         }
 
         if (bottomBar != null) {
@@ -1128,13 +1192,35 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void startPcStatsReceiver() {
-        if (pcStatsRunning) return;
+        // Register this instance as active
+        activeInstance = this;
+
+        // If already running, just update the display
+        if (pcStatsRunning) {
+            android.util.Log.d("PCSTATS", "Receiver already running, reusing");
+            runOnUiThread(this::updateStatsDisplay);
+            return;
+        }
 
         pcStatsRunning = true;
+        lastPcStats = "PC: starting...";
+        runOnUiThread(this::updateStatsDisplay);
+
         pcStatsThread = new Thread(() -> {
             try {
-                pcStatsSocket = new DatagramSocket(5556);
+                pcStatsSocket = new DatagramSocket(null);  // Create unbound socket
+                pcStatsSocket.setReuseAddress(true);  // Allow reusing address
+                pcStatsSocket.bind(new java.net.InetSocketAddress(5556));  // Bind to port
                 pcStatsSocket.setSoTimeout(5000);
+                pcStatsSocket.setBroadcast(true);  // Allow receiving broadcasts
+
+                android.util.Log.d("PCSTATS", "UDP socket created on port 5556");
+
+                // Show waiting status
+                lastPcStats = "PC: waiting...";
+                if (activeInstance != null) {
+                    activeInstance.runOnUiThread(() -> activeInstance.updateStatsDisplay());
+                }
 
                 byte[] buffer = new byte[1024];
 
@@ -1145,6 +1231,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
                         // Save PC IP for streaming
                         pcStreamIp = packet.getAddress().getHostAddress();
+                        android.util.Log.d("PCSTATS", "Received from: " + pcStreamIp);
 
                         String data = new String(packet.getData(), 0, packet.getLength());
                         parsePcStats(data);
@@ -1153,16 +1240,24 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                         // Timeout - no data received, PC might be offline
                         if (pcStatsRunning) {
                             lastPcStats = "PC: offline";
-                            runOnUiThread(this::updateStatsDisplay);
+                            if (activeInstance != null) {
+                                activeInstance.runOnUiThread(() -> activeInstance.updateStatsDisplay());
+                            }
                         }
                     }
                 }
             } catch (Exception e) {
-                lastPcStats = "PC: error";
+                android.util.Log.e("PCSTATS", "Error: " + e.getMessage());
+                lastPcStats = "PC: " + e.getMessage();
+                if (activeInstance != null) {
+                    activeInstance.runOnUiThread(() -> activeInstance.updateStatsDisplay());
+                }
             } finally {
                 if (pcStatsSocket != null) {
                     pcStatsSocket.close();
+                    pcStatsSocket = null;
                 }
+                pcStatsRunning = false;
             }
         });
         pcStatsThread.start();
@@ -1210,7 +1305,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
 
             lastPcStats = sb.toString();
-            runOnUiThread(this::updateStatsDisplay);
+            if (activeInstance != null) {
+                activeInstance.runOnUiThread(() -> activeInstance.updateStatsDisplay());
+            }
 
         } catch (Exception e) {
             lastPcStats = "PC: parse error";
@@ -1219,7 +1316,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void updateStatsDisplay() {
-        if (statsUseBars) {
+                if (statsUseBars) {
             updateStatsBars();
         } else {
             updateStatsText();
@@ -1507,5 +1604,318 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 musicState.setVisibility(View.GONE);
             }
         }
+    }
+
+    // ==================== EQUALIZER ====================
+
+    private void showEqualizerDialog() {
+        // Get PC IP from stats connection or use default
+        if (pcEqIp == null && pcStreamIp != null) {
+            pcEqIp = pcStreamIp;
+        }
+        if (pcEqIp == null) {
+            String localIp = getLocalIp();
+            if (localIp != null) {
+                String[] parts = localIp.split("\\.");
+                if (parts.length == 4) {
+                    pcEqIp = parts[0] + "." + parts[1] + "." + parts[2] + ".27";
+                }
+            }
+        }
+
+        // Inflate dialog layout
+        View dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_equalizer, null);
+
+        // Find views
+        Switch eqToggle = dialogView.findViewById(R.id.eqToggle);
+        Spinner presetSpinner = dialogView.findViewById(R.id.presetSpinner);
+        SeekBar bassSlider = dialogView.findViewById(R.id.bassSlider);
+        SeekBar lowMidSlider = dialogView.findViewById(R.id.lowMidSlider);
+        SeekBar midSlider = dialogView.findViewById(R.id.midSlider);
+        SeekBar highMidSlider = dialogView.findViewById(R.id.highMidSlider);
+        SeekBar trebleSlider = dialogView.findViewById(R.id.trebleSlider);
+        TextView bassValue = dialogView.findViewById(R.id.bassValue);
+        TextView lowMidValue = dialogView.findViewById(R.id.lowMidValue);
+        TextView midValue = dialogView.findViewById(R.id.midValue);
+        TextView highMidValue = dialogView.findViewById(R.id.highMidValue);
+        TextView trebleValue = dialogView.findViewById(R.id.trebleValue);
+        TextView eqStatus = dialogView.findViewById(R.id.eqStatus);
+
+        // Presets list
+        String[] presets = {
+            "flat", "bass_boost", "sub_bass", "mega_bass",
+            "treble_boost", "bright", "v_shape", "u_shape",
+            "car_audio", "car_bass", "subwoofer",
+            "rock", "metal", "pop", "hip_hop", "rap", "rnb",
+            "jazz", "classical", "electronic", "edm", "techno", "house",
+            "reggae", "country", "blues", "latin", "dance", "disco",
+            "vocal", "speech", "podcast", "movie", "gaming", "loudness", "night"
+        };
+
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+            android.R.layout.simple_spinner_item, presets);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        presetSpinner.setAdapter(adapter);
+
+        // Create dialog
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setView(dialogView)
+            .create();
+
+        // Get current EQ state from PC
+        fetchEqState(eqToggle, bassSlider, lowMidSlider, midSlider, highMidSlider, trebleSlider,
+                     bassValue, lowMidValue, midValue, highMidValue, trebleValue, eqStatus);
+
+        // Slider value display helper
+        SeekBar.OnSeekBarChangeListener sliderListener = new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                int db = progress - 12; // Convert 0-24 to -12 to +12
+                String dbStr = (db >= 0 ? "+" : "") + db;
+
+                if (seekBar == bassSlider) bassValue.setText(dbStr);
+                else if (seekBar == lowMidSlider) lowMidValue.setText(dbStr);
+                else if (seekBar == midSlider) midValue.setText(dbStr);
+                else if (seekBar == highMidSlider) highMidValue.setText(dbStr);
+                else if (seekBar == trebleSlider) trebleValue.setText(dbStr);
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {}
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                // Send to PC when user stops dragging
+                String band = "";
+                if (seekBar == bassSlider) band = "bass";
+                else if (seekBar == lowMidSlider) band = "low_mid";
+                else if (seekBar == midSlider) band = "mid";
+                else if (seekBar == highMidSlider) band = "high_mid";
+                else if (seekBar == trebleSlider) band = "treble";
+
+                int db = seekBar.getProgress() - 12;
+                sendEqBand(band, db, eqStatus);
+            }
+        };
+
+        bassSlider.setOnSeekBarChangeListener(sliderListener);
+        lowMidSlider.setOnSeekBarChangeListener(sliderListener);
+        midSlider.setOnSeekBarChangeListener(sliderListener);
+        highMidSlider.setOnSeekBarChangeListener(sliderListener);
+        trebleSlider.setOnSeekBarChangeListener(sliderListener);
+
+        // Toggle listener
+        eqToggle.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            sendEqCommand(isChecked ? "enable" : "disable", eqStatus);
+        });
+
+        // Preset listener
+        presetSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            private boolean firstSelection = true;
+
+            @Override
+            public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                if (firstSelection) {
+                    firstSelection = false;
+                    return; // Skip first automatic selection
+                }
+                String preset = presets[position];
+                sendEqPreset(preset, bassSlider, lowMidSlider, midSlider, highMidSlider, trebleSlider,
+                            bassValue, lowMidValue, midValue, highMidValue, trebleValue, eqStatus);
+            }
+
+            @Override
+            public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        });
+
+        dialog.show();
+    }
+
+    private void fetchEqState(Switch toggle, SeekBar bass, SeekBar lowMid, SeekBar mid,
+                              SeekBar highMid, SeekBar treble,
+                              TextView bassVal, TextView lowMidVal, TextView midVal,
+                              TextView highMidVal, TextView trebleVal, TextView status) {
+        if (pcEqIp == null) {
+            status.setText("Brak IP komputera");
+            return;
+        }
+
+        status.setText("Laczenie z " + pcEqIp + "...");
+
+        new Thread(() -> {
+            try {
+                DatagramSocket socket = new DatagramSocket();
+                socket.setSoTimeout(2000);
+
+                String cmd = "{\"action\":\"get_state\"}";
+                byte[] data = cmd.getBytes();
+                InetAddress address = InetAddress.getByName(pcEqIp);
+                DatagramPacket packet = new DatagramPacket(data, data.length, address, EQ_CONTROL_PORT);
+                socket.send(packet);
+
+                byte[] buffer = new byte[4096];
+                DatagramPacket response = new DatagramPacket(buffer, buffer.length);
+                socket.receive(response);
+                socket.close();
+
+                String responseStr = new String(response.getData(), 0, response.getLength());
+                JSONObject json = new JSONObject(responseStr);
+
+                if (json.has("eq")) {
+                    JSONObject eq = json.getJSONObject("eq");
+                    lastEqState = eq;
+
+                    runOnUiThread(() -> {
+                        try {
+                            // Set toggle
+                            toggle.setChecked(eq.optBoolean("enabled", true));
+
+                            // Set sliders (convert -12..+12 to 0..24)
+                            bass.setProgress(eq.optInt("bass", 0) + 12);
+                            lowMid.setProgress(eq.optInt("low_mid", 0) + 12);
+                            mid.setProgress(eq.optInt("mid", 0) + 12);
+                            highMid.setProgress(eq.optInt("high_mid", 0) + 12);
+                            treble.setProgress(eq.optInt("treble", 0) + 12);
+
+                            // Update value labels
+                            updateSliderLabel(bassVal, eq.optInt("bass", 0));
+                            updateSliderLabel(lowMidVal, eq.optInt("low_mid", 0));
+                            updateSliderLabel(midVal, eq.optInt("mid", 0));
+                            updateSliderLabel(highMidVal, eq.optInt("high_mid", 0));
+                            updateSliderLabel(trebleVal, eq.optInt("treble", 0));
+
+                            status.setText("Polaczono z PC");
+                            status.setTextColor(Color.parseColor("#00FF00"));
+                        } catch (Exception e) {
+                            status.setText("Blad parsowania");
+                        }
+                    });
+                }
+
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    status.setText("Brak polaczenia z PC");
+                    status.setTextColor(Color.parseColor("#FF4444"));
+                });
+            }
+        }).start();
+    }
+
+    private void updateSliderLabel(TextView label, int db) {
+        String str = (db >= 0 ? "+" : "") + db;
+        label.setText(str);
+    }
+
+    private void sendEqBand(String band, int value, TextView status) {
+        if (pcEqIp == null) return;
+
+        new Thread(() -> {
+            try {
+                DatagramSocket socket = new DatagramSocket();
+                String cmd = "{\"action\":\"set_band\",\"band\":\"" + band + "\",\"value\":" + value + "}";
+                byte[] data = cmd.getBytes();
+                InetAddress address = InetAddress.getByName(pcEqIp);
+                DatagramPacket packet = new DatagramPacket(data, data.length, address, EQ_CONTROL_PORT);
+                socket.send(packet);
+                socket.close();
+
+                runOnUiThread(() -> {
+                    status.setText(band + ": " + (value >= 0 ? "+" : "") + value + " dB");
+                    status.setTextColor(Color.parseColor("#00FF00"));
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    status.setText("Blad wysylania");
+                    status.setTextColor(Color.parseColor("#FF4444"));
+                });
+            }
+        }).start();
+    }
+
+    private void sendEqCommand(String action, TextView status) {
+        if (pcEqIp == null) return;
+
+        new Thread(() -> {
+            try {
+                DatagramSocket socket = new DatagramSocket();
+                String cmd = "{\"action\":\"" + action + "\"}";
+                byte[] data = cmd.getBytes();
+                InetAddress address = InetAddress.getByName(pcEqIp);
+                DatagramPacket packet = new DatagramPacket(data, data.length, address, EQ_CONTROL_PORT);
+                socket.send(packet);
+                socket.close();
+
+                runOnUiThread(() -> {
+                    status.setText("EQ " + (action.equals("enable") ? "wlaczony" : "wylaczony"));
+                    status.setTextColor(Color.parseColor("#00FF00"));
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> status.setText("Blad"));
+            }
+        }).start();
+    }
+
+    private void sendEqPreset(String preset, SeekBar bass, SeekBar lowMid, SeekBar mid,
+                              SeekBar highMid, SeekBar treble,
+                              TextView bassVal, TextView lowMidVal, TextView midVal,
+                              TextView highMidVal, TextView trebleVal, TextView status) {
+        if (pcEqIp == null) return;
+
+        status.setText("Ladowanie: " + preset + "...");
+
+        new Thread(() -> {
+            try {
+                DatagramSocket socket = new DatagramSocket();
+                socket.setSoTimeout(2000);
+
+                String cmd = "{\"action\":\"preset\",\"name\":\"" + preset + "\"}";
+                byte[] data = cmd.getBytes();
+                InetAddress address = InetAddress.getByName(pcEqIp);
+                DatagramPacket packet = new DatagramPacket(data, data.length, address, EQ_CONTROL_PORT);
+                socket.send(packet);
+
+                // Get response with new EQ values
+                byte[] buffer = new byte[4096];
+                DatagramPacket response = new DatagramPacket(buffer, buffer.length);
+                socket.receive(response);
+                socket.close();
+
+                String responseStr = new String(response.getData(), 0, response.getLength());
+                JSONObject json = new JSONObject(responseStr);
+
+                if (json.has("eq")) {
+                    JSONObject eq = json.getJSONObject("eq");
+
+                    runOnUiThread(() -> {
+                        try {
+                            // Update sliders
+                            bass.setProgress(eq.optInt("bass", 0) + 12);
+                            lowMid.setProgress(eq.optInt("low_mid", 0) + 12);
+                            mid.setProgress(eq.optInt("mid", 0) + 12);
+                            highMid.setProgress(eq.optInt("high_mid", 0) + 12);
+                            treble.setProgress(eq.optInt("treble", 0) + 12);
+
+                            // Update labels
+                            updateSliderLabel(bassVal, eq.optInt("bass", 0));
+                            updateSliderLabel(lowMidVal, eq.optInt("low_mid", 0));
+                            updateSliderLabel(midVal, eq.optInt("mid", 0));
+                            updateSliderLabel(highMidVal, eq.optInt("high_mid", 0));
+                            updateSliderLabel(trebleVal, eq.optInt("treble", 0));
+
+                            status.setText("Preset: " + preset);
+                            status.setTextColor(Color.parseColor("#00FF00"));
+                        } catch (Exception e) {
+                            status.setText("Blad");
+                        }
+                    });
+                }
+
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    status.setText("Blad ladowania presetu");
+                    status.setTextColor(Color.parseColor("#FF4444"));
+                });
+            }
+        }).start();
     }
 }

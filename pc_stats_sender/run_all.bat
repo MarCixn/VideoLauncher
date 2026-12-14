@@ -6,11 +6,14 @@ echo ============================================
 echo   VideoLauncher PC Services
 echo ============================================
 echo.
-echo Starting PC Stats Sender and Screen Stream Server...
+echo Starting PC Stats, Screen Stream, and Audio EQ...
 echo.
 
 :: Start screen stream server in background
 start /b pythonw screen_stream.py
+
+:: Start audio equalizer in background
+start /b pythonw audio_eq.py
 
 :: Wait a moment
 timeout /t 1 /nobreak >nul

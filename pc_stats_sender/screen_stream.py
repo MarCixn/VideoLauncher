@@ -19,10 +19,36 @@ import os
 import sys
 import time
 import io
+import subprocess
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
+# Virtual Display Device ID
+VDD_INSTANCE_ID = r"ROOT\DISPLAY\0001"
+
+
+def set_virtual_display(enable: bool):
+    """Enable or disable the Virtual Display Driver."""
+    action = "Enable-PnpDevice" if enable else "Disable-PnpDevice"
+    try:
+        result = subprocess.run(
+            ["powershell", "-Command", f"{action} -InstanceId '{VDD_INSTANCE_ID}' -Confirm:$false"],
+            capture_output=True,
+            text=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
+        )
+        status = "enabled" if enable else "disabled"
+        if result.returncode == 0:
+            print(f"Virtual display {status}")
+            return True
+        else:
+            print(f"Failed to {status} virtual display: {result.stderr}")
+            return False
+    except Exception as e:
+        print(f"Error setting virtual display: {e}")
+        return False
+
 try:
-    import mss
+    from mss import MSS
     import mss.tools
     HAS_MSS = True
 except ImportError:
@@ -36,7 +62,7 @@ except ImportError:
     HAS_PIL = False
     print("ERROR: Pillow not installed. Run: pip install pillow")
 
-# Windows cursor support and mouse control
+# Windows cursor support and mouse control (pure ctypes - no pynput/pyautogui)
 HAS_CURSOR = False
 HAS_MOUSE = False
 if sys.platform == 'win32':
@@ -44,21 +70,8 @@ if sys.platform == 'win32':
         import ctypes
         from ctypes import wintypes
         HAS_CURSOR = True
+        HAS_MOUSE = True  # Will use SendInput via ctypes
     except:
-        pass
-
-try:
-    from pynput.mouse import Button, Controller as MouseController
-    mouse = MouseController()
-    HAS_MOUSE = True
-except ImportError:
-    try:
-        import pyautogui
-        pyautogui.FAILSAFE = False
-        mouse = None
-        HAS_MOUSE = True
-    except ImportError:
-        mouse = None
         pass
 
 # Configuration
@@ -66,8 +79,8 @@ CONTROL_PORT = 5558
 STREAM_PORT = 8080
 STREAM_WIDTH = 1024
 STREAM_HEIGHT = 600
-STREAM_FPS = 25
-STREAM_QUALITY = 92  # JPEG quality (1-100)
+STREAM_FPS = 20
+STREAM_QUALITY = 75  # JPEG quality (1-100)
 MONITOR_INDEX = 0  # 0 = auto/primary, 1+ = specific monitor
 ZOOM_LEVEL = 1.3  # 1.0 = no zoom, 1.5 = 150% zoom (capture 66% of screen)
 
@@ -77,6 +90,7 @@ http_server = None
 stream_lock = threading.Lock()
 sct = None  # mss instance
 current_monitor = 1  # Which monitor to stream (1 = primary)
+vdd_enabled_by_stream = False  # Track if we enabled VDD
 
 
 def get_cursor_pos():
@@ -214,6 +228,14 @@ def draw_cursor(img, cursor_pos, monitor, scale_x, scale_y):
 class MJPEGHandler(BaseHTTPRequestHandler):
     """HTTP handler for MJPEG streaming."""
 
+    # Disable buffering
+    disable_nagle_algorithm = True
+
+    def setup(self):
+        BaseHTTPRequestHandler.setup(self)
+        # Disable Nagle's algorithm for low latency
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
     def log_message(self, format, *args):
         """Suppress HTTP logs."""
         pass
@@ -222,11 +244,13 @@ class MJPEGHandler(BaseHTTPRequestHandler):
         """Handle GET request - stream MJPEG."""
         global current_monitor
 
+        print(f"do_GET called, path: {self.path}", flush=True)
+
         if self.path != '/' and self.path != '/stream':
             self.send_error(404)
             return
 
-        print(f"Client connected: {self.client_address}")
+        print(f"Client connected: {self.client_address}", flush=True)
 
         self.send_response(200)
         self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
@@ -237,7 +261,7 @@ class MJPEGHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
         try:
-            with mss.mss() as sct:
+            with MSS() as sct:
                 # Get selected monitor (current_monitor: 1=primary, 2=secondary, etc.)
                 mon_idx = min(current_monitor, len(sct.monitors) - 1)
                 monitor = sct.monitors[mon_idx]
@@ -282,8 +306,13 @@ class MJPEGHandler(BaseHTTPRequestHandler):
                         self.wfile.write(b'\r\n')
                         self.wfile.write(jpeg_data)
                         self.wfile.write(b'\r\n')
-                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
-                        print(f"Client disconnected: {self.client_address}")
+                        self.wfile.flush()  # Force send immediately
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError) as e:
+                        print(f"Client disconnected: {self.client_address} - {e}")
+                        client_connected = False
+                        break
+                    except Exception as e:
+                        print(f"Send error: {e}")
                         client_connected = False
                         break
 
@@ -297,13 +326,54 @@ class MJPEGHandler(BaseHTTPRequestHandler):
             print(f"Stream error: {e}")
 
 
-def start_stream(target_ip=None):
+def find_vdd_monitor():
+    """Find the VDD monitor index after it's enabled."""
+    global current_monitor
+
+    # Wait for VDD to appear in monitor list
+    for attempt in range(5):
+        try:
+            with MSS() as sct:
+                monitors = sct.monitors[1:]  # Skip "all monitors" entry
+                # VDD is typically 1024x600 - find it
+                for i, mon in enumerate(monitors):
+                    # VDD usually has a specific resolution or is the newest monitor
+                    if mon['width'] == 1024 and mon['height'] == 600:
+                        current_monitor = i + 1  # mss uses 1-based index
+                        print(f"Found VDD at monitor index {current_monitor}")
+                        return current_monitor
+                # If not found by resolution, use the last monitor (usually the newest)
+                if len(monitors) > 0:
+                    current_monitor = len(monitors)
+                    print(f"Using last monitor as VDD: index {current_monitor}")
+                    return current_monitor
+        except Exception as e:
+            print(f"Error finding VDD: {e}")
+        time.sleep(0.5)
+
+    print("VDD not found, using default monitor")
+    return current_monitor
+
+
+def start_stream(target_ip=None, monitor=None):
     """Start HTTP streaming server."""
-    global streaming, http_server
+    global streaming, http_server, current_monitor, vdd_enabled_by_stream
 
     if not HAS_MSS or not HAS_PIL:
         print("Error: Required libraries not installed!")
         return False
+
+    if monitor is None or monitor <= 0:
+        # Auto-VDD mode: enable virtual display and find it
+        set_virtual_display(True)
+        vdd_enabled_by_stream = True
+        time.sleep(2)  # Give Windows time to detect the display
+        find_vdd_monitor()
+    else:
+        # Specific monitor selected - don't enable VDD
+        vdd_enabled_by_stream = False
+        current_monitor = monitor
+        print(f"Using specified monitor: {current_monitor}")
 
     with stream_lock:
         if streaming:
@@ -317,17 +387,36 @@ def start_stream(target_ip=None):
 
             # Start server in background thread - serve forever
             def serve():
-                print(f"HTTP server listening on port {STREAM_PORT}")
+                print(f"HTTP server listening on port {STREAM_PORT}", flush=True)
                 try:
+                    print(f"Server socket: {http_server.socket}", flush=True)
+                    print(f"Server address: {http_server.server_address}", flush=True)
                     http_server.serve_forever()
                 except Exception as e:
-                    print(f"Server error: {e}")
+                    import traceback
+                    print(f"Server error: {e}", flush=True)
+                    traceback.print_exc()
+                print("serve_forever() ended!", flush=True)
 
-            thread = threading.Thread(target=serve, daemon=True)
+            thread = threading.Thread(target=serve, daemon=False)  # Non-daemon to keep alive
             thread.start()
 
-            print(f"Stream started on port {STREAM_PORT}")
-            print(f"URL: http://0.0.0.0:{STREAM_PORT}")
+            time.sleep(1.0)  # Wait for server to actually bind
+
+            print(f"Stream started on port {STREAM_PORT}", flush=True)
+            print(f"URL: http://0.0.0.0:{STREAM_PORT}", flush=True)
+            print(f"Thread alive: {thread.is_alive()}", flush=True)
+
+            # Verify binding
+            import subprocess
+            result = subprocess.run(['netstat', '-ano'], capture_output=True, text=True)
+            if ':8080' in result.stdout:
+                for line in result.stdout.split('\n'):
+                    if ':8080' in line:
+                        print(f"Netstat: {line.strip()}", flush=True)
+            else:
+                print("WARNING: Port 8080 not found in netstat!", flush=True)
+
             return True
 
         except Exception as e:
@@ -337,7 +426,7 @@ def start_stream(target_ip=None):
 
 def stop_stream():
     """Stop HTTP streaming server."""
-    global streaming, http_server
+    global streaming, http_server, vdd_enabled_by_stream
 
     with stream_lock:
         streaming = False
@@ -351,12 +440,17 @@ def stop_stream():
 
         print("Stream stopped")
 
+    # Only disable VDD if we enabled it
+    if vdd_enabled_by_stream:
+        set_virtual_display(False)
+        vdd_enabled_by_stream = False
+
 
 def get_monitors_info():
     """Get list of available monitors."""
     monitors = []
     try:
-        with mss.mss() as sct:
+        with MSS() as sct:
             for i, mon in enumerate(sct.monitors):
                 if i == 0:  # Skip "all monitors" virtual monitor
                     continue
@@ -384,9 +478,8 @@ def handle_command(data, addr):
 
         if action == 'start_stream':
             target = cmd.get('target')
-            monitor = cmd.get('monitor', current_monitor)
-            current_monitor = monitor
-            success = start_stream(target)
+            monitor = cmd.get('monitor', None)  # None = auto-VDD, >0 = specific monitor
+            success = start_stream(target, monitor)
             return {'status': 'ok' if success else 'error', 'streaming': streaming, 'monitor': current_monitor}
 
         elif action == 'stop_stream':
@@ -413,22 +506,23 @@ def handle_command(data, addr):
             # Use monitor from command, or fall back to current_monitor
             click_monitor = cmd.get('monitor', current_monitor)
 
-            # Get monitor info
-            try:
-                with mss.mss() as sct:
-                    mon_idx = min(click_monitor, len(sct.monitors) - 1)
-                    monitor = sct.monitors[mon_idx]
+            # Get monitor info and click in background thread (non-blocking)
+            def do_click():
+                try:
+                    with MSS() as sct:
+                        mon_idx = min(click_monitor, len(sct.monitors) - 1)
+                        monitor = sct.monitors[mon_idx]
+                        abs_x = monitor['left'] + int(rel_x * monitor['width'])
+                        abs_y = monitor['top'] + int(rel_y * monitor['height'])
+                        print(f"Click at: ({abs_x}, {abs_y}) - relative: ({rel_x:.2f}, {rel_y:.2f})")
+                        click_at(abs_x, abs_y)
+                except Exception as e:
+                    print(f"Click error: {e}")
 
-                    # Calculate absolute screen position
-                    abs_x = monitor['left'] + int(rel_x * monitor['width'])
-                    abs_y = monitor['top'] + int(rel_y * monitor['height'])
-
-                    print(f"Click at: ({abs_x}, {abs_y}) - relative: ({rel_x:.2f}, {rel_y:.2f})")
-
-                    success = click_at(abs_x, abs_y)
-                    return {'status': 'ok' if success else 'error', 'x': abs_x, 'y': abs_y}
-            except Exception as e:
-                return {'status': 'error', 'message': str(e)}
+            # Run click in separate thread to prevent blocking
+            click_thread = threading.Thread(target=do_click, daemon=True)
+            click_thread.start()
+            return {'status': 'ok'}
 
         else:
             return {'status': 'error', 'message': 'Unknown action'}
@@ -473,6 +567,8 @@ def get_local_ip():
 
 def main():
     """Main entry point."""
+    global vdd_enabled_by_stream
+
     # Handle hidden mode
     hidden = False
     if sys.executable.endswith('pythonw.exe'):
@@ -502,20 +598,23 @@ def main():
     control_thread = threading.Thread(target=control_server, daemon=True)
     control_thread.start()
 
+    # Don't auto-start - wait for command from radio
+    # VDD will be enabled only when radio requests stream
+    print("Waiting for start_stream command from radio...")
+
+    # Make sure VDD is disabled at startup
+    set_virtual_display(False)
+
     # Main loop - keep alive
     try:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
-        if not streaming:
-            print("\nStarting stream manually...")
-            start_stream()
-            try:
-                while True:
-                    time.sleep(1)
-            except KeyboardInterrupt:
-                pass
         stop_stream()
+    finally:
+        # Make sure virtual display is disabled on exit (if we enabled it)
+        if vdd_enabled_by_stream:
+            set_virtual_display(False)
 
 
 if __name__ == '__main__':

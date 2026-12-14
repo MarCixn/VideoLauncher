@@ -251,16 +251,17 @@ def scan_for_android_devices(local_ip, port=5555):
 
 
 def main():
-   # Zapobiega alokowaniu okna konsoli przez pythonw w przypadku błędów
-    if sys.executable.endswith('pythonw.exe') or not sys.stdout:
+    # Zapobiega alokowaniu okna konsoli przez pythonw w przypadku błędów
+    hidden = sys.executable.endswith('pythonw.exe')
+    if hidden:
         sys.stdout = open(os.devnull, 'w')
         sys.stderr = open(os.devnull, 'w')
     # UDP socket
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)  # Enable broadcast
     port = 5556
 
-    # Check if running hidden (no console)
-    hidden = not sys.stdout or sys.executable.endswith('pythonw.exe')
+    # hidden is already set at the start of main()
 
     # Get local IP
     local_ip = get_local_ip()
@@ -271,24 +272,23 @@ def main():
 
     # Scan for Android devices
     if not hidden:
-        print(f"PC Stats Sender started")
-        print(f"Local IP: {local_ip}")
-        print(f"Scanning for Android devices...")
+        print(f"PC Stats Sender started", flush=True)
+        print(f"Local IP: {local_ip}", flush=True)
+        print(f"Scanning for Android devices...", flush=True)
 
     target_devices = scan_for_android_devices(local_ip)
 
     if not target_devices:
         if not hidden:
-            print("No Android devices found! Falling back to broadcast.")
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            print("No Android devices found! Falling back to broadcast.", flush=True)
         parts = local_ip.split('.')
         target_devices = [f"{parts[0]}.{parts[1]}.{parts[2]}.255"]
 
     if not hidden:
-        print(f"Target devices: {', '.join(target_devices)}")
-        print(f"GPU support: {'Yes' if HAS_GPU else 'No'}")
-        print(f"Temp support: {'Yes (' + wmi_source + ')' if HAS_WMI else 'No'}")
-        print("-" * 40)
+        print(f"Target devices: {', '.join(target_devices)}", flush=True)
+        print(f"GPU support: {'Yes' if HAS_GPU else 'No'}", flush=True)
+        print(f"Temp support: {'Yes (' + wmi_source + ')' if HAS_WMI else 'No'}", flush=True)
+        print("-" * 40, flush=True)
 
     # Rescan every 60 seconds
     last_scan = time.time()
@@ -302,7 +302,7 @@ def main():
                 if new_devices:
                     target_devices = new_devices
                     if not hidden:
-                        print(f"\nRescan: {', '.join(target_devices)}")
+                        print(f"\nRescan: {', '.join(target_devices)}", flush=True)
                 last_scan = time.time()
 
             stats = get_stats()
@@ -312,8 +312,17 @@ def main():
             for target in target_devices:
                 sock.sendto(message.encode(), (target, port))
 
+            # Also send to broadcast for redundancy
+            parts = local_ip.split('.')
+            broadcast_ip = f"{parts[0]}.{parts[1]}.{parts[2]}.255"
+            if broadcast_ip not in target_devices:
+                try:
+                    sock.sendto(message.encode(), (broadcast_ip, port))
+                except:
+                    pass
+
             if not hidden:
-                print(f"\nJSON: {message}")
+                print(f"\nJSON: {message}", flush=True)
                 line = f"CPU: {stats['cpu']:5.1f}%  RAM: {stats['ram']:5.1f}%"
                 if 'gpu' in stats:
                     line += f"  GPU: {stats['gpu']:5.1f}%"
@@ -321,7 +330,7 @@ def main():
                     line += f"  CPU-T: {stats['cpu_temp']:.0f}C"
                 if 'gpu_temp' in stats:
                     line += f"  GPU-T: {stats['gpu_temp']:.0f}C"
-                print(f"{line}")
+                print(f"{line}", flush=True)
 
             time.sleep(2)
 
@@ -329,7 +338,7 @@ def main():
             break
         except Exception as e:
             if not hidden:
-                print(f"\nError: {e}")
+                print(f"\nError: {e}", flush=True)
             time.sleep(2)
 
     sock.close()
