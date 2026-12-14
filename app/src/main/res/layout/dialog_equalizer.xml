@@ -19,7 +19,7 @@
             android:layout_weight="1"
             android:layout_height="wrap_content"
             android:text="Equalizer"
-            android:textColor="#00FFFF"
+            android:textColor="#D71921"
             android:textSize="20sp"
             android:textStyle="bold" />
 
@@ -77,7 +77,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="0"
-                android:textColor="#00FFFF"
+                android:textColor="#D71921"
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
@@ -90,8 +90,8 @@
                 android:progress="12"
                 android:layout_marginTop="90dp"
                 android:layout_marginBottom="90dp"
-                android:progressTint="#00FFFF"
-                android:thumbTint="#00FFFF"
+                android:progressTint="#D71921"
+                android:thumbTint="#FFFFFF"
                 android:scaleY="2.0"
                 android:minHeight="48dp" />
 
@@ -123,7 +123,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="0"
-                android:textColor="#00FFFF"
+                android:textColor="#D71921"
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
@@ -136,8 +136,8 @@
                 android:progress="12"
                 android:layout_marginTop="90dp"
                 android:layout_marginBottom="90dp"
-                android:progressTint="#00FFFF"
-                android:thumbTint="#00FFFF"
+                android:progressTint="#D71921"
+                android:thumbTint="#FFFFFF"
                 android:scaleY="2.0"
                 android:minHeight="48dp" />
 
@@ -169,7 +169,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="0"
-                android:textColor="#00FFFF"
+                android:textColor="#D71921"
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
@@ -182,8 +182,8 @@
                 android:progress="12"
                 android:layout_marginTop="90dp"
                 android:layout_marginBottom="90dp"
-                android:progressTint="#00FFFF"
-                android:thumbTint="#00FFFF"
+                android:progressTint="#D71921"
+                android:thumbTint="#FFFFFF"
                 android:scaleY="2.0"
                 android:minHeight="48dp" />
 
@@ -215,7 +215,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="0"
-                android:textColor="#00FFFF"
+                android:textColor="#D71921"
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
@@ -228,8 +228,8 @@
                 android:progress="12"
                 android:layout_marginTop="90dp"
                 android:layout_marginBottom="90dp"
-                android:progressTint="#00FFFF"
-                android:thumbTint="#00FFFF"
+                android:progressTint="#D71921"
+                android:thumbTint="#FFFFFF"
                 android:scaleY="2.0"
                 android:minHeight="48dp" />
 
@@ -261,7 +261,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="0"
-                android:textColor="#00FFFF"
+                android:textColor="#D71921"
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
@@ -274,8 +274,8 @@
                 android:progress="12"
                 android:layout_marginTop="90dp"
                 android:layout_marginBottom="90dp"
-                android:progressTint="#00FFFF"
-                android:thumbTint="#00FFFF"
+                android:progressTint="#D71921"
+                android:thumbTint="#FFFFFF"
                 android:scaleY="2.0"
                 android:minHeight="48dp" />
 
